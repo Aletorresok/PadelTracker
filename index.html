@@ -186,6 +186,7 @@ tr:hover td{background:rgba(255,255,255,.02)}
     <button class="ntab" onclick="showPage('enf',this)">ENF</button>
   </div>
   <button class="nav-btn" onclick="openModal()">+ Partido</button>
+  <button class="nav-btn" style="background:var(--surface2);color:var(--muted);margin-left:6px" onclick="exportJSON()" title="Exportar backup">↓</button>
 </nav>
 
 <!-- RESUMEN -->
@@ -238,6 +239,24 @@ tr:hover td{background:rgba(255,255,255,.02)}
   <!-- Últimos partidos -->
   <div class="label" style="margin-bottom:10px">Últimos partidos</div>
   <div id="r-ultimos"></div>
+
+  <!-- Stats compañero/rival -->
+  <div class="card-grid g2" style="margin-top:14px">
+    <div class="card">
+      <div class="label" style="margin-bottom:12px">Con quién ganás más</div>
+      <div id="r-stats-comp" style="font-size:13px;color:var(--muted)">Sin datos aún</div>
+    </div>
+    <div class="card">
+      <div class="label" style="margin-bottom:12px">Contra quién te va mejor</div>
+      <div id="r-stats-rival" style="font-size:13px;color:var(--muted)">Sin datos aún</div>
+    </div>
+  </div>
+
+  <!-- Tendencia mensual -->
+  <div class="card" style="margin-top:14px">
+    <div class="label" style="margin-bottom:12px">Tendencia — % victorias por mes</div>
+    <div id="r-tendencia" style="display:flex;align-items:flex-end;gap:6px;height:80px;padding-bottom:20px;position:relative;border-bottom:1px solid var(--border)"></div>
+  </div>
 </div>
 
 <!-- PARTIDOS -->
@@ -323,10 +342,10 @@ tr:hover td{background:rgba(255,255,255,.02)}
     </div>
 
     <div class="mfr">
-      <div class="mfg"><label>Tu compañero</label><input type="text" id="m-comp" placeholder="Nombre"></div>
-      <div class="mfg"><label>Rival 1</label><input type="text" id="m-r1" placeholder="Nombre"></div>
+      <div class="mfg"><label>Tu compañero</label><input type="text" id="m-comp" placeholder="Nombre" list="comp-list"><datalist id="comp-list"></datalist></div>
+      <div class="mfg"><label>Rival 1</label><input type="text" id="m-r1" placeholder="Nombre" list="r1-list"><datalist id="r1-list"></datalist></div>
     </div>
-    <div class="mfg" style="margin-bottom:14px"><label>Rival 2</label><input type="text" id="m-r2" placeholder="Nombre"></div>
+    <div class="mfg" style="margin-bottom:14px"><label>Rival 2</label><input type="text" id="m-r2" placeholder="Nombre" list="r2-list"><datalist id="r2-list"></datalist></div>
 
     <!-- Sets score -->
     <div class="label" style="margin-bottom:10px">Resultado por set</div>
@@ -377,10 +396,11 @@ function save() {
 }
 function fmt(n) { return n != null ? n : '—'; }
 function resultado(p) {
-  // calcula resultado del partido según sets
-  if (!p.sets || !p.sets.length) return p.resultado || '—';
+  // ignora sets que sean ambos 0 (no cargados)
+  const sets = (p.sets||[]).filter(s => s.yo > 0 || s.rival > 0);
+  if (!sets.length) return p.resultado || '—';
   let w = 0, l = 0;
-  p.sets.forEach(s => { if (s.yo > s.rival) w++; else if (s.rival > s.yo) l++; });
+  sets.forEach(s => { if (s.yo > s.rival) w++; else if (s.rival > s.yo) l++; });
   if (w > l) return 'Victoria';
   if (l > w) return 'Derrota';
   return 'Empate';
@@ -427,14 +447,15 @@ function renderResumen() {
     document.getElementById('r-ratio-sub').textContent = 'Registrá tu primer partido';
   }
 
-  // streak últimos 7
+  // streak últimos 7 — más reciente a la derecha
   const last7 = ps.slice(-7);
   const streakEl = document.getElementById('r-streak');
-  const dots = Array(7).fill(null).map((_,i) => {
-    const p = last7[i];
+  const dots = Array(7).fill(null).map((_, i) => {
+    const offset = 7 - last7.length;
+    const p = i >= offset ? last7[i - offset] : null;
     if (!p) return '<div class="streak-dot"></div>';
     const r = resultado(p);
-    return '<div class="streak-dot on" style="background:'+(r==='Victoria'?'var(--green)':r==='Derrota'?'var(--red)':'var(--gold)')+'"></div>';
+    return '<div class="streak-dot on" style="background:'+(r==='Victoria'?'var(--green)':r==='Derrota'?'var(--red)':'var(--gold)')+'" title="'+p.fecha+(p.cancha?' · '+p.cancha:'')+' · '+r+'"></div>';
   });
   streakEl.innerHTML = dots.join('') + (last7.length ? '<span style="font-size:11px;color:var(--muted);margin-left:8px">últimos '+ last7.length +'</span>' : '<span style="font-size:11px;color:var(--muted)">Sin partidos aún</span>');
 
@@ -467,6 +488,9 @@ function renderResumen() {
       <span class="bdg ${r==='Victoria'?'bg':r==='Derrota'?'br':'ba'}">${r}</span>
     </div>`;
   }).join('');
+  // stats jugadores y tendencia
+  renderStatsJugadores();
+  renderTendencia();
 }
 
 function renderHeatmap() {
@@ -515,7 +539,7 @@ function renderPartidos() {
         <span>${p.fecha} · ${p.cancha||'Sin cancha'}</span>
         <div style="display:flex;gap:8px;align-items:center">
           <span class="bdg ${r==='Victoria'?'bg':r==='Derrota'?'br':'ba'}">${r}</span>
-          <button class="btn-red" onclick="deletePartido(${idx})">✕</button>
+          <button class="btn-red" onclick="deletePartido(${p.id})">✕</button>
         </div>
       </div>
       <div style="padding:12px 16px;display:flex;gap:16px;flex-wrap:wrap;font-size:13px">
@@ -598,13 +622,21 @@ function renderModalSets() {
         <div style="font-size:10px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;color:var(--muted);margin-bottom:4px">Yo (set ${i+1})</div>
         <input class="score-inp" type="number" min="0" max="9" value="${s.yo}" oninput="modalSets[${i}].yo=parseInt(this.value)||0">
       </div>
-      <div class="score-vs" style="padding-top:20px">VS</div>
+      <div style="display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:20px">
+        <div class="score-vs">VS</div>
+        ${modalSets.length > 1 ? `<button onclick="removeSet(${i})" style="background:var(--red-d);color:var(--red);border:none;border-radius:6px;padding:3px 9px;font-size:11px;font-weight:700;cursor:pointer">✕</button>` : ''}
+      </div>
       <div>
         <div style="font-size:10px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;color:var(--muted);margin-bottom:4px">Rival (set ${i+1})</div>
         <input class="score-inp" type="number" min="0" max="9" value="${s.rival}" oninput="modalSets[${i}].rival=parseInt(this.value)||0">
       </div>
     </div>`
   ).join('');
+}
+function removeSet(i) {
+  if (modalSets.length <= 1) return;
+  modalSets.splice(i, 1);
+  renderModalSets();
 }
 function addSet() {
   if (modalSets.length >= 5) { toast('Máximo 5 sets'); return; }
@@ -622,9 +654,17 @@ function openModal() {
   document.getElementById('m-r1').value = '';
   document.getElementById('m-r2').value = '';
   document.getElementById('m-cancha').value = '';
-  // autocomplete canchas
+  // autocomplete canchas, compañeros y rivales
   const canchas = [...new Set(ST.partidos.map(p=>p.cancha).filter(Boolean))];
   document.getElementById('cancha-list').innerHTML = canchas.map(c=>`<option value="${c}">`).join('');
+  const jugadores = [...new Set([
+    ...ST.partidos.map(p=>p.comp),
+    ...ST.partidos.map(p=>p.r1),
+    ...ST.partidos.map(p=>p.r2),
+  ].filter(Boolean))];
+  ['comp-list','r1-list','r2-list'].forEach(id => {
+    document.getElementById(id).innerHTML = jugadores.map(j=>`<option value="${j}">`).join('');
+  });
   document.getElementById('modal').style.display = 'flex';
 }
 function closeModal() { document.getElementById('modal').style.display = 'none'; }
@@ -651,11 +691,107 @@ function savePartido() {
   toast('✓ Partido guardado');
 }
 
-function deletePartido(i) {
+function deletePartido(id) {
   if (!confirm('¿Eliminar este partido?')) return;
-  ST.partidos.splice(i,1);
+  ST.partidos = ST.partidos.filter(p => p.id !== id);
   save(); renderResumen(); renderPartidos();
   toast('Partido eliminado');
+}
+
+// ═══ EXPORT ═══
+function exportJSON() {
+  const data = JSON.stringify(ST, null, 2);
+  const blob = new Blob([data], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download='padel-backup-'+new Date().toISOString().slice(0,10)+'.json'; a.click();
+  URL.revokeObjectURL(url);
+  toast('✓ Backup descargado');
+}
+
+// ═══ STATS JUGADORES ═══
+function renderStatsJugadores() {
+  const ps = ST.partidos;
+
+  // compañeros
+  const compStats = {};
+  ps.forEach(p => {
+    if (!p.comp) return;
+    if (!compStats[p.comp]) compStats[p.comp] = {g:0,t:0};
+    compStats[p.comp].t++;
+    if (resultado(p) === 'Victoria') compStats[p.comp].g++;
+  });
+  const compEl = document.getElementById('r-stats-comp');
+  const compArr = Object.entries(compStats).sort((a,b) => (b[1].g/b[1].t)-(a[1].g/a[1].t));
+  if (compArr.length) {
+    compEl.innerHTML = compArr.map(([n, s]) => {
+      const pct = Math.round(s.g/s.t*100);
+      return `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px">
+        <span style="font-weight:600;color:var(--ink)">${n}</span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <div style="width:80px;height:5px;background:var(--surface2);border-radius:3px;overflow:hidden">
+            <div style="width:${pct}%;height:100%;background:${pct>=50?'var(--green)':'var(--red)'};border-radius:3px"></div>
+          </div>
+          <span style="font-size:12px;color:${pct>=50?'var(--green)':'var(--red)'};font-weight:700;min-width:35px">${pct}%</span>
+          <span style="font-size:11px;color:var(--muted)">${s.g}/${s.t}</span>
+        </div>
+      </div>`;
+    }).join('');
+  } else { compEl.innerHTML = '<span style="color:var(--muted);font-size:12px">Sin datos aún</span>'; }
+
+  // rivales
+  const rivalStats = {};
+  ps.forEach(p => {
+    [p.r1, p.r2].filter(Boolean).forEach(r => {
+      if (!rivalStats[r]) rivalStats[r] = {g:0,t:0};
+      rivalStats[r].t++;
+      if (resultado(p) === 'Victoria') rivalStats[r].g++;
+    });
+  });
+  const rivalEl = document.getElementById('r-stats-rival');
+  const rivalArr = Object.entries(rivalStats).sort((a,b) => (b[1].g/b[1].t)-(a[1].g/a[1].t));
+  if (rivalArr.length) {
+    rivalEl.innerHTML = rivalArr.map(([n, s]) => {
+      const pct = Math.round(s.g/s.t*100);
+      return `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px">
+        <span style="font-weight:600;color:var(--ink)">${n}</span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <div style="width:80px;height:5px;background:var(--surface2);border-radius:3px;overflow:hidden">
+            <div style="width:${pct}%;height:100%;background:${pct>=50?'var(--green)':'var(--red)'};border-radius:3px"></div>
+          </div>
+          <span style="font-size:12px;color:${pct>=50?'var(--green)':'var(--red)'};font-weight:700;min-width:35px">${pct}%</span>
+          <span style="font-size:11px;color:var(--muted)">${s.g}/${s.t}</span>
+        </div>
+      </div>`;
+    }).join('');
+  } else { rivalEl.innerHTML = '<span style="color:var(--muted);font-size:12px">Sin datos aún</span>'; }
+}
+
+// ═══ TENDENCIA MENSUAL ═══
+function renderTendencia() {
+  const ps = ST.partidos;
+  const byMonth = {};
+  ps.forEach(p => {
+    if (!p.fecha) return;
+    const m = p.fecha.slice(0, 7);
+    if (!byMonth[m]) byMonth[m] = {g:0,t:0};
+    byMonth[m].t++;
+    if (resultado(p) === 'Victoria') byMonth[m].g++;
+  });
+  const meses = Object.keys(byMonth).sort().slice(-6);
+  const el = document.getElementById('r-tendencia');
+  if (!meses.length) { el.innerHTML = '<span style="color:var(--muted);font-size:12px">Sin datos aún</span>'; return; }
+  el.innerHTML = meses.map(m => {
+    const s = byMonth[m];
+    const pct = Math.round(s.g/s.t*100);
+    const h = Math.max(pct * 0.6, 4);
+    const lbl = m.slice(5); // MM
+    const MESES_LABEL = ['','Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
+    return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;position:relative">
+      <div style="font-size:9px;font-weight:700;color:${pct>=50?'var(--green)':'var(--red)'};position:absolute;top:-16px">${pct}%</div>
+      <div style="width:100%;background:${pct>=50?'var(--green)':'var(--red)'};border-radius:3px 3px 0 0;height:${h}px;opacity:.8;min-height:4px"></div>
+      <div style="font-size:9px;color:var(--muted);position:absolute;bottom:-18px">${MESES_LABEL[parseInt(lbl)]} <span style="color:var(--muted2)">${s.g}/${s.t}</span></div>
+    </div>`;
+  }).join('');
 }
 
 // ═══ NAV ═══
